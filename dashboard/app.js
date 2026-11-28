@@ -159,10 +159,10 @@
       '<p class="sub">implied launch value — range ' + money(r.value_low_usd) + ' to ' + money(r.value_high_usd) + ', the fitted peer spread for ' + esc(r.category || 'its category') + '</p>' +
       '<h3>How the value is built</h3>' +
       bar('TVL', r.tvl_usd, Math.max.apply(null, R.rows.map(function (x) { return x.tvl_usd; })), money(r.tvl_usd), false) +
-      bar('Category multiple', r.model.multiple, 1.6, r.model.multiple.toFixed(2) + '× from ' + r.category_peers + (r.category_peers === 1 ? ' live peer' : ' live peers'), true) +
-      bar('Growth ×', r.model.growth_multiplier, 1.6, r.model.growth_multiplier.toFixed(2) + '× (' + pct(r.change_7d) + ' in 7d)', false) +
-      bar('Maturity ×', r.model.maturity_multiplier, 1.2, r.model.maturity_multiplier.toFixed(2) + '× at ' + age(r.age_days), false) +
-      bar('Breadth ×', r.model.breadth_multiplier, 1.25, r.model.breadth_multiplier.toFixed(2) + '× over ' + r.chains.length + ' chains', false) +
+      bar('Category multiple', r.model.category_multiple, 1.6, r.model.category_multiple.toFixed(2) + '× · ' + r.category_peers + (r.category_peers === 1 ? ' peer' : ' peers'), true) +
+      bar('Size factor ×', r.model.size_factor, 1.6, r.model.size_factor.toFixed(2) + '×', false) +
+      bar('Effective multiple', r.model.multiple, 1.6, r.model.multiple.toFixed(2) + '×', true) +
+      '<p class="sub">The category multiple is fitted at the peers’ mean size; the size factor applies the fitted slope (' + R.fit.tvl_slope.toFixed(2) + ') at this protocol’s TVL — in this record, bigger TVL launches at a lower multiple.</p>' +
       '<h3>Launch odds</h3>' +
       '<p class="sub">' + Math.round(r.launch_odds * 100) + '% of comparable peers — same TVL band, adjusted toward this category — already have a token. That is a base rate from the snapshot, not a prediction about ' + esc(r.name) + '.</p>' +
       '</div><div>' +
@@ -173,9 +173,19 @@
     if (!keep) d.scrollIntoView({ block: 'start' });
   }
 
+  var V = R.validation;
+  var vrows = V.terms.map(function (t) {
+    return '<tr><td>' + esc(t.term) + '</td>' +
+      '<td class="num">' + t.split_a_without.toFixed(3) + ' → ' + t.split_a_with.toFixed(3) + '</td>' +
+      '<td class="num">' + t.split_b_without.toFixed(3) + ' → ' + t.split_b_with.toFixed(3) + '</td>' +
+      '<td><b class="' + (t.kept ? 'pos' : 'neg') + '">' + (t.kept ? 'KEPT' : 'DROPPED') + '</b></td></tr>';
+  }).join('');
   $('modelBody').innerHTML =
-    '<p>Each implied value is <code>TVL × category multiple × growth × maturity × breadth</code>. The category multiple is the median market-cap / TVL ratio of protocols in the same category whose token already trades, shrunk toward the global median (' + R.fit.global_multiple.toFixed(2) + '×) by peer count, so thin categories stay honest. The low–high range is the same fit at the peers’ 25th and 75th percentile ratios.</p>' +
-    '<p>Growth damps the 7-day TVL change as <code>g / (30 + |g|)</code>: a +120% week adds at most about half, never double. Maturity rises with days tracked, saturating at four years. Breadth adds 4% per extra chain, capped at five. Launch odds are a separate base rate — the share of same-band peers that already trade, adjusted toward the category’s share and eased down under one year old. Odds are never multiplied into value, and no protocol name is special-cased anywhere in the model.</p>' +
+    '<p>Each implied value is <code>TVL × exp(category log-multiple + size slope × (log TVL − mean log TVL))</code>. The category multiple is the geometric mean market-cap / TVL ratio of protocols in the same category whose token already trades, shrunk toward the global mean (' + R.fit.global_multiple.toFixed(2) + '×) by peer count, so thin categories stay honest. The low–high range is the same fit at the peers’ 25th and 75th percentile log-ratios. The size slope (' + R.fit.tvl_slope.toFixed(2) + ') is fitted on the same peers: in this record, the bigger a protocol’s TVL, the lower the multiple its token launches at.</p>' +
+    '<h3>The held-out trial — every term had to earn its place</h3>' +
+    '<p>Before any term was used, the ' + V.peers + ' live peers were split in two (' + V.split_a.train + ' / ' + V.split_a.test + '). Each term was fitted on one half and scored blind on the other — mean absolute log error of the predicted ratio — then the halves swapped. A term is kept only if it lowers the error in <b>both</b> halves. A category-only fit errs ' + V.global_only_error.a.toFixed(3) + ' / ' + V.global_only_error.b.toFixed(3) + '; the kept model errs ' + V.base_error.a.toFixed(3) + ' / ' + V.base_error.b.toFixed(3) + '. The trial runs inside the program on every run; these are its actual numbers, not a write-up.</p>' +
+    '<table class="vtable"><thead><tr><th>Candidate term</th><th class="num">Split A: without → with</th><th class="num">Split B: without → with</th><th>Verdict</th></tr></thead><tbody>' + vrows + '</tbody></table>' +
+    '<p>Growth, maturity and breadth are the terms a hand-built model would have kept — here they are dropped because the peers’ own record does not support them: each helps one half and hurts the other. Launch odds are a separate base rate — the share of same-band peers that already trade, adjusted toward the category’s share and eased down under one year old. Odds are never multiplied into value, and no protocol name is special-cased anywhere in the model.</p>' +
     '<p>Set aside, and never ranked: protocols whose token already trades (shown under Live tokens as the peer evidence), and pre-token products of a trading token — wrapped, staked and bridged products, exchange products and versioned pools — using the same exclusions the snapshot’s own watchlist rule states.</p>';
   $('foot').textContent = 'Peerfit ' + R.model_version + ' · data: ' + R.source + ' · implied values are this entry’s own model claims, not a prediction that any protocol will issue a token.';
   render();
