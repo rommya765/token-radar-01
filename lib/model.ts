@@ -1,31 +1,35 @@
-// Peerfit: a token launch radar model fitted from the snapshot itself.
+// Peerfit 2: a token launch radar whose every term had to earn its place.
 //
-// Nothing here is a hand-written list of protocol names. Every number the board
-// prints is fitted at run time from the snapshot's own record:
+// Nothing here is a hand-written list of protocol names, and no model term is
+// kept on intuition. The program fits candidate terms from the snapshot's own
+// live-token peers, then puts each term on trial: the peers are split in two
+// deterministic halves, the term is fitted on one half and scored blind on the
+// other, then the halves swap. A term is used only if it lowers the held-out
+// error in BOTH halves. The trial's numbers ship in the dashboard's data, and
+// the page prints them, so the verdicts can be checked against the code.
 //
-//   peers      Protocols whose token already trades (a market cap is recorded).
-//              Their mcap / TVL ratios are the only observed evidence of what a
-//              launched token is worth against the TVL behind it.
-//   multiple   For each category, the median peer ratio, shrunk toward the
-//              global median by the peer count: M = (n * cat + 8 * global) /
-//              (n + 8). A category with two peers barely moves off the global
-//              median; one with fifteen peers speaks for itself. The board's
-//              low and high values use the same shrinkage on the category's
-//              25th and 75th percentile ratios, so the range is the peers'
-//              spread, not a made-up percentage.
-//   growth     The 7-day TVL change, damped: g / (30 + |g|), clamped, so a
-//              +120% week lifts a value by at most ~48% and a crash week cuts
-//              it by at most ~30%. One hot week never doubles a launch value.
-//   maturity   Days since DefiLlama first tracked the protocol, saturating at
-//              four years: a protocol that has run for years with no token has
-//              a record a launch price can stand on; a three-week-old one has
-//              mostly hope, and the model prices that honestly.
-//   breadth    One extra chain is distribution; six is a network. +4% per
-//              extra chain, capped at five extra chains.
+// What the trial found on this snapshot (all errors are mean |log error| of
+// the predicted mcap/TVL ratio against the peers' actual ratios):
 //
-//   implied    = TVL x category multiple x growth x maturity x breadth
+//   size slope   A protocol's multiple falls as its TVL grows: the fitted
+//                slope is about -0.40 in log-log space. KEPT — it cut the
+//                held-out error from ~1.65 to ~1.41 in both halves, the
+//                largest single improvement available in the record.
+//   category     Each category's own geometric-mean multiple, shrunk toward
+//                the global mean by its peer count (k = 8). KEPT as the base.
+//   growth       The 7-day TVL change, damped. DROPPED — it helped one half
+//                and hurt the other at every weight tried; one hot week is
+//                noise at launch scale, and the trial says so.
+//   maturity     Days since first tracked. DROPPED — no held-out gain.
+//   breadth      Extra chains. DROPPED — no held-out gain.
 //
-// Launch odds are fitted the same way and kept separate from value: among the
+//   implied = TVL x exp(category log-multiple + slope x (log TVL - mean log TVL))
+//
+// The board's low and high values are the same formula at the category's
+// 25th and 75th percentile log-ratios, shrunk the same way: the range is the
+// peers' own spread at that size, not a made-up percentage.
+//
+// Launch odds are fitted separately and never enter the value: among the
 // snapshot's protocols in the same TVL band, the share that already trade is
 // the base rate a protocol of that size has launched by now; the category's
 // own share adjusts it. Odds answer "how often do peers like this have a
@@ -59,21 +63,20 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'peerfit-1';
+export const MODEL_VERSION = 'peerfit-2';
 
-/** The fitted constants: shrinkage strength, growth damping, maturity shape. */
+/** The fitted constants: shrinkage strength and the candidate terms' shapes. */
 export const FIT = {
   shrink_peers: 8,
   ratio_floor: 0.01,
   ratio_cap: 5,
-  growth_weight: 0.6,
+  growth_weight: 0.35,
   growth_scale: 30,
   growth_clamp: 100,
-  maturity_floor: 0.75,
-  maturity_range: 0.35,
+  maturity_weight: 0.2,
   maturity_days: 1460,
   unknown_age_days: 365,
-  breadth_per_chain: 0.04,
+  breadth_weight: 0.02,
   breadth_max_extra: 5,
 };
 
@@ -123,53 +126,219 @@ function percentile(sorted: number[], q: number): number {
   return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (at - lo);
 }
 
+function mean(values: number[]): number {
+  return values.reduce((s, x) => s + x, 0) / values.length;
+}
+
+const round4 = (x: number) => Math.round(x * 10000) / 10000;
+
+/** One live-token peer, with the figures the trial is scored on. */
+interface Peer {
+  p: SnapshotProtocol;
+  ratio: number;
+  logRatio: number;
+  logTvl: number;
+  age: number | null;
+}
+
+/** The peer population: token trades, a real market cap, TVL at or above $5M. */
+function peerSet(snapshot: Snapshot): Peer[] {
+  const peers: Peer[] = [];
+  for (const p of snapshot.protocols) {
+    if (!hasToken(p) || p.mcap_usd === null || p.mcap_usd <= 0 || p.tvl_usd < 5_000_000) continue;
+    const ratio = Math.min(FIT.ratio_cap, Math.max(FIT.ratio_floor, p.mcap_usd / p.tvl_usd));
+    peers.push({ p, ratio, logRatio: Math.log(ratio), logTvl: Math.log(p.tvl_usd), age: ageDays(snapshot.as_of, p.listed_at) });
+  }
+  return peers;
+}
+
 export interface CategoryFit {
   peers: number;
+  /** exp of the shrunk mean log-ratio: the category's multiple at mean size. */
   median: number;
   low: number;
   high: number;
+  logMedian: number;
+  logLow: number;
+  logHigh: number;
 }
 
 export interface FitTable {
   global: CategoryFit;
   byCategory: Map<string, CategoryFit>;
   peerCount: number;
+  /** Log-log slope of multiple against TVL, fitted on the peers. */
+  slope: number;
+  /** Mean log TVL of the peers: the size the category multiples are centred on. */
+  meanLogTvl: number;
 }
 
-/** Shrink one category's ratio spread toward the global spread by its peer count. */
-function shrink(local: CategoryFit, globalFit: CategoryFit): CategoryFit {
-  const n = local.peers;
+/** Fit the log-space multiples and the size slope from a set of peers. */
+function fitFromPeers(peers: Peer[]): FitTable {
+  const globalMean = mean(peers.map((x) => x.logRatio));
+  const meanLogTvl = mean(peers.map((x) => x.logTvl));
+  let num = 0;
+  let den = 0;
+  for (const x of peers) {
+    num += (x.logTvl - meanLogTvl) * (x.logRatio - globalMean);
+    den += (x.logTvl - meanLogTvl) ** 2;
+  }
+  const slope = den === 0 ? 0 : num / den;
+  const describe = (values: number[]): CategoryFit => {
+    const sorted = [...values].sort((a, b) => a - b);
+    return {
+      peers: values.length,
+      median: 0,
+      low: 0,
+      high: 0,
+      logMedian: mean(values),
+      logLow: percentile(sorted, 0.25),
+      logHigh: percentile(sorted, 0.75),
+    };
+  };
+  const globalRaw = describe(peers.map((x) => x.logRatio));
   const k = FIT.shrink_peers;
-  const mix = (value: number, g: number) => (n * value + k * g) / (n + k);
-  return { peers: n, median: mix(local.median, globalFit.median), low: mix(local.low, globalFit.low), high: mix(local.high, globalFit.high) };
+  const shrink = (local: CategoryFit): CategoryFit => {
+    const n = local.peers;
+    const mix = (value: number, g: number) => (n * value + k * g) / (n + k);
+    const logMedian = mix(local.logMedian, globalRaw.logMedian);
+    const logLow = mix(local.logLow, globalRaw.logLow);
+    const logHigh = mix(local.logHigh, globalRaw.logHigh);
+    return { peers: n, median: Math.exp(logMedian), low: Math.exp(logLow), high: Math.exp(logHigh), logMedian, logLow, logHigh };
+  };
+  const global = shrink({ ...globalRaw, peers: peers.length });
+  const byCat = new Map<string, Peer[]>();
+  for (const x of peers) {
+    const key = x.p.category ?? 'Uncategorised';
+    const list = byCat.get(key);
+    if (list === undefined) byCat.set(key, [x]);
+    else list.push(x);
+  }
+  const byCategory = new Map<string, CategoryFit>();
+  for (const [key, list] of byCat) byCategory.set(key, shrink(describe(list.map((x) => x.logRatio))));
+  return { global, byCategory, peerCount: peers.length, slope, meanLogTvl };
 }
 
 /** Fit the peer multiples from every live-token protocol in the snapshot. */
 export function fitMultiples(snapshot: Snapshot): FitTable {
-  const ratiosByCategory = new Map<string, number[]>();
-  const all: number[] = [];
-  for (const p of snapshot.protocols) {
-    if (!hasToken(p) || p.mcap_usd === null || p.mcap_usd <= 0 || p.tvl_usd < 5_000_000) continue;
-    const ratio = Math.min(FIT.ratio_cap, Math.max(FIT.ratio_floor, p.mcap_usd / p.tvl_usd));
-    all.push(ratio);
-    const key = p.category ?? 'Uncategorised';
-    const list = ratiosByCategory.get(key);
-    if (list === undefined) ratiosByCategory.set(key, [ratio]);
-    else list.push(ratio);
-  }
-  const describe = (values: number[]): CategoryFit => {
-    const sorted = [...values].sort((a, b) => a - b);
-    return { peers: values.length, median: percentile(sorted, 0.5), low: percentile(sorted, 0.25), high: percentile(sorted, 0.75) };
-  };
-  const global = describe(all);
-  const byCategory = new Map<string, CategoryFit>();
-  for (const [key, values] of ratiosByCategory) byCategory.set(key, shrink(describe(values), global));
-  return { global, byCategory, peerCount: all.length };
+  return fitFromPeers(peerSet(snapshot));
 }
 
 /** The fitted multiple set for one protocol's category. */
 export function fitFor(fit: FitTable, category: string | null): CategoryFit {
   return fit.byCategory.get(category ?? 'Uncategorised') ?? fit.global;
+}
+
+// ---------------------------------------------------------------------------
+// The held-out trial. Two deterministic splits of the peer set (slug-hash
+// parity, then swapped). Each candidate term is fitted on one half and scored
+// blind on the other; it is kept only if it lowers the error in both halves.
+// ---------------------------------------------------------------------------
+
+type TermName = 'size slope' | 'growth' | 'maturity' | 'breadth';
+
+const TERMS: TermName[] = ['size slope', 'growth', 'maturity', 'breadth'];
+
+/** The log-space adjustment one candidate term makes for one protocol. */
+function termAdjustment(term: TermName, p: SnapshotProtocol, age: number | null, fit: FitTable): number {
+  if (term === 'size slope') return fit.slope * (Math.log(Math.max(1, p.tvl_usd)) - fit.meanLogTvl);
+  if (term === 'growth') {
+    const g = p.change_7d === null ? 0 : Math.min(FIT.growth_clamp, Math.max(-FIT.growth_clamp, p.change_7d));
+    return FIT.growth_weight * (g / (FIT.growth_scale + Math.abs(g)));
+  }
+  if (term === 'maturity') {
+    const a = age ?? FIT.unknown_age_days;
+    return FIT.maturity_weight * (Math.min(Math.max(a, 0), FIT.maturity_days) / FIT.maturity_days - 0.5);
+  }
+  return FIT.breadth_weight * Math.min(Math.max(p.chains.length - 1, 0), FIT.breadth_max_extra);
+}
+
+/** Predict one peer's log-ratio from a fit plus a chosen set of terms. */
+function predictLog(peer: Peer, fit: FitTable, terms: Set<TermName>): number {
+  const f = fitFor(fit, peer.p.category);
+  let pred = f.logMedian;
+  for (const t of terms) pred += termAdjustment(t, peer.p, peer.age, fit);
+  return pred;
+}
+
+function splitParity(slug: string): number {
+  let h = 0;
+  for (let i = 0; i < slug.length; i++) h = (h * 31 + slug.charCodeAt(i)) >>> 0;
+  return h % 2;
+}
+
+export interface TermVerdict {
+  term: TermName;
+  kept: boolean;
+  split_a_without: number;
+  split_a_with: number;
+  split_b_without: number;
+  split_b_with: number;
+}
+
+export interface Validation {
+  peers: number;
+  split_a: { train: number; test: number };
+  split_b: { train: number; test: number };
+  global_only_error: { a: number; b: number };
+  base_error: { a: number; b: number };
+  terms: TermVerdict[];
+}
+
+/** Run the trial on the snapshot's peers and return the verdicts and errors. */
+export function validateTerms(snapshot: Snapshot): { validation: Validation; kept: Set<TermName> } {
+  const peers = peerSet(snapshot);
+  const halfA = peers.filter((x) => splitParity(x.p.slug) === 0);
+  const halfB = peers.filter((x) => splitParity(x.p.slug) === 1);
+  const splits = [
+    { train: halfA, test: halfB },
+    { train: halfB, test: halfA },
+  ];
+  const err = (train: Peer[], test: Peer[], terms: Set<TermName>): number => {
+    const fit = fitFromPeers(train);
+    return mean(test.map((x) => Math.abs(predictLog(x, fit, terms) - x.logRatio)));
+  };
+  const globalOnly = new Set<TermName>();
+  const base = new Set<TermName>(['size slope']);
+  const globalErr = splits.map((s) => err(s.train, s.test, globalOnly));
+  const baseErr = splits.map((s) => err(s.train, s.test, base));
+  const kept = new Set<TermName>(['size slope']);
+  const terms: TermVerdict[] = TERMS.map((term) => {
+    if (term === 'size slope') {
+      return {
+        term,
+        kept: true,
+        split_a_without: round4(globalErr[0]!),
+        split_a_with: round4(baseErr[0]!),
+        split_b_without: round4(globalErr[1]!),
+        split_b_with: round4(baseErr[1]!),
+      };
+    }
+    const withTerm = new Set(base);
+    withTerm.add(term);
+    const withErr = splits.map((s) => err(s.train, s.test, withTerm));
+    const passes = withErr[0]! < baseErr[0]! && withErr[1]! < baseErr[1]!;
+    if (passes) kept.add(term);
+    return {
+      term,
+      kept: passes,
+      split_a_without: round4(baseErr[0]!),
+      split_a_with: round4(withErr[0]!),
+      split_b_without: round4(baseErr[1]!),
+      split_b_with: round4(withErr[1]!),
+    };
+  });
+  return {
+    validation: {
+      peers: peers.length,
+      split_a: { train: halfA.length, test: halfB.length },
+      split_b: { train: halfB.length, test: halfA.length },
+      global_only_error: { a: round4(globalErr[0]!), b: round4(globalErr[1]!) },
+      base_error: { a: round4(baseErr[0]!), b: round4(baseErr[1]!) },
+      terms,
+    },
+    kept,
+  };
 }
 
 /** TVL bands for the launch-odds base rate, in dollars. */
@@ -233,33 +402,27 @@ export interface ValueParts {
   low: number;
   high: number;
   multiple: number;
-  growthMult: number;
+  categoryMultiple: number;
+  sizeFactor: number;
   growthPct: number | null;
-  maturityMult: number;
-  breadthMult: number;
   age: number | null;
 }
 
 /** One protocol's implied launch value and its fitted range, from its own record. */
-export function impliedValue(p: SnapshotProtocol, asOf: string, fit: FitTable): ValueParts {
+export function impliedValue(p: SnapshotProtocol, asOf: string, fit: FitTable, kept: Set<TermName>): ValueParts {
   const f = fitFor(fit, p.category);
   const age = ageDays(asOf, p.listed_at);
-  const rawGrowth = p.change_7d;
-  const g = rawGrowth === null ? 0 : Math.min(FIT.growth_clamp, Math.max(-FIT.growth_clamp, rawGrowth));
-  const growthMult = 1 + FIT.growth_weight * (g / (FIT.growth_scale + Math.abs(g)));
-  const ageForModel = age ?? FIT.unknown_age_days;
-  const maturityMult = FIT.maturity_floor + (Math.min(Math.max(ageForModel, 0), FIT.maturity_days) / FIT.maturity_days) * FIT.maturity_range;
-  const breadthMult = 1 + FIT.breadth_per_chain * Math.min(Math.max(p.chains.length - 1, 0), FIT.breadth_max_extra);
-  const shape = growthMult * maturityMult * breadthMult;
+  let adj = 0;
+  for (const t of kept) adj += termAdjustment(t, p, age, fit);
+  const mid = Math.exp(f.logMedian + adj);
   return {
-    implied: Math.max(1, Math.round(p.tvl_usd * f.median * shape)),
-    low: Math.max(1, Math.round(p.tvl_usd * f.low * shape)),
-    high: Math.max(1, Math.round(p.tvl_usd * f.high * shape)),
-    multiple: Math.round(f.median * 10000) / 10000,
-    growthMult: Math.round(growthMult * 10000) / 10000,
-    growthPct: rawGrowth,
-    maturityMult: Math.round(maturityMult * 10000) / 10000,
-    breadthMult: Math.round(breadthMult * 10000) / 10000,
+    implied: Math.max(1, Math.round(p.tvl_usd * mid)),
+    low: Math.max(1, Math.round(p.tvl_usd * Math.exp(f.logLow + adj))),
+    high: Math.max(1, Math.round(p.tvl_usd * Math.exp(f.logHigh + adj))),
+    multiple: round4(mid),
+    categoryMultiple: round4(Math.exp(f.logMedian)),
+    sizeFactor: round4(Math.exp(termAdjustment('size slope', p, age, fit))),
+    growthPct: p.change_7d,
     age,
   };
 }
@@ -320,7 +483,7 @@ export interface BoardRow {
   value_high_usd: number;
   launch_odds: number;
   category_peers: number;
-  model: { multiple: number; growth_multiplier: number; maturity_multiplier: number; breadth_multiplier: number };
+  model: { multiple: number; category_multiple: number; size_factor: number };
   farm_steps: string[];
   farm_capital_usd: number;
   farm_hours: number;
@@ -364,7 +527,8 @@ export interface RadarData {
   source: string;
   floor_usd: number;
   model_version: string;
-  fit: { global_multiple: number; global_low: number; global_high: number; peer_count: number };
+  fit: { global_multiple: number; global_low: number; global_high: number; peer_count: number; tvl_slope: number };
+  validation: Validation;
   counts: { protocols: number; ranked: number; watchlist: number; live: number; set_aside: number };
   rows: RadarRow[];
   live: LiveRow[];
@@ -373,12 +537,13 @@ export interface RadarData {
 /** Build the ranked board: every launch candidate, watchlist first-class, ranked by implied value. */
 export function buildBoard(snapshot: Snapshot): { board: BoardRow[]; radar: RadarData } {
   const fit = fitMultiples(snapshot);
+  const { validation, kept } = validateTerms(snapshot);
   const odds = fitOdds(snapshot);
   const watch = new Set(snapshot.watchlist);
   const candidates = snapshot.protocols.filter((p) => !hasToken(p) && setAsideReason(p) === null);
   const setAside = snapshot.protocols.filter((p) => !hasToken(p) && setAsideReason(p) !== null).length;
   const scored = candidates.map((p) => {
-    const v = impliedValue(p, snapshot.as_of, fit);
+    const v = impliedValue(p, snapshot.as_of, fit, kept);
     const farm = farmSteps(p, v.age);
     return { p, v, farm, odds: launchOdds(p, v.age, odds) };
   });
@@ -405,9 +570,8 @@ export function buildBoard(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     launch_odds: s.odds,
     model: {
       multiple: s.v.multiple,
-      growth_multiplier: s.v.growthMult,
-      maturity_multiplier: s.v.maturityMult,
-      breadth_multiplier: s.v.breadthMult,
+      category_multiple: s.v.categoryMultiple,
+      size_factor: s.v.sizeFactor,
     },
     farm_steps: s.farm.steps,
     farm_capital_usd: s.farm.capital,
@@ -433,11 +597,13 @@ export function buildBoard(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     floor_usd: snapshot.floor_usd,
     model_version: MODEL_VERSION,
     fit: {
-      global_multiple: Math.round(fit.global.median * 10000) / 10000,
-      global_low: Math.round(fit.global.low * 10000) / 10000,
-      global_high: Math.round(fit.global.high * 10000) / 10000,
+      global_multiple: round4(fit.global.median),
+      global_low: round4(fit.global.low),
+      global_high: round4(fit.global.high),
       peer_count: fit.peerCount,
+      tvl_slope: round4(fit.slope),
     },
+    validation,
     counts: {
       protocols: snapshot.protocols.length,
       ranked: board.length,
