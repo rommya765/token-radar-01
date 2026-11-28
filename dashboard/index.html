@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Peerfit — Token Launch Radar</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="mast">
+  <div class="mast-in">
+    <div>
+      <h1>Peerfit <span class="thin">/ token launch radar</span></h1>
+      <p class="lede">Every protocol that records no token yet, priced by the protocols that already launched — never by a hand-picked list.</p>
+    </div>
+    <div class="mast-meta" id="mastMeta"></div>
+  </div>
+  <div class="integrity" id="integrity"></div>
+</header>
+
+<section class="kpis" id="kpis"></section>
+
+<nav class="controls" aria-label="Board controls">
+  <div class="seg" role="group" aria-label="Lane">
+    <button data-lane="all" class="on">All ranked</button>
+    <button data-lane="watchlist">Watchlist</button>
+    <button data-lane="early">Early finds</button>
+    <button data-lane="live">Live tokens</button>
+  </div>
+  <input id="q" type="search" placeholder="Search name, slug, chain…" aria-label="Search">
+  <select id="cat" aria-label="Category"><option value="">All categories</option></select>
+  <select id="chain" aria-label="Chain"><option value="">All chains</option></select>
+  <select id="sort" aria-label="Sort">
+    <option value="rank">Sort: implied value</option>
+    <option value="tvl">Sort: TVL</option>
+    <option value="growth">Sort: 7d growth</option>
+    <option value="odds">Sort: launch odds</option>
+    <option value="age">Sort: age</option>
+    <option value="range">Sort: value range width</option>
+  </select>
+  <select id="minTvl" aria-label="Minimum TVL">
+    <option value="0">Any TVL</option>
+    <option value="50000000">TVL ≥ $50M</option>
+    <option value="250000000">TVL ≥ $250M</option>
+    <option value="1000000000">TVL ≥ $1B</option>
+  </select>
+</nav>
+
+<main>
+  <section id="boardWrap">
+    <table id="board">
+      <thead><tr>
+        <th class="num">#</th><th>Protocol</th><th>Category</th><th class="num">TVL</th>
+        <th class="num">7d</th><th class="num">Implied value</th><th class="num">Range</th>
+        <th class="num">Odds</th><th class="num">Age</th><th>Farm verdict</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p class="empty" id="empty" hidden>No protocol matches those filters. Loosen one and the radar sweeps again.</p>
+  </section>
+
+  <section id="detail" hidden></section>
+
+  <section id="liveWrap" hidden>
+    <h2>Already launched — the peer evidence</h2>
+    <p class="note">These protocols record a trading token, so the radar never ranks them. Their market cap against TVL is the fitted evidence every implied value on the board comes from.</p>
+    <table id="liveTable">
+      <thead><tr><th>Protocol</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">mcap / TVL</th><th class="num">7d</th></tr></thead>
+      <tbody id="liveRows"></tbody>
+    </table>
+  </section>
+
+  <section class="model" id="model">
+    <h2>How a value is fitted</h2>
+    <div id="modelBody"></div>
+  </section>
+</main>
+
+<footer>
+  <p id="foot"></p>
+</footer>
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
