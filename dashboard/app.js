@@ -38,7 +38,7 @@
     '<span><b>' + c.ranked + '</b> ranked pre-token</span>' +
     '<span><b>' + c.watchlist + ' / ' + c.watchlist + '</b> watchlist covered</span>' +
     '<span><b>' + c.live + '</b> already trade — peer evidence, never ranked</span>' +
-    '<span><b>' + c.set_aside + '</b> wrapped / staked / exchange products set aside</span>';
+    '<span><b>' + c.set_aside + '</b> wrapped / staked / exchange products set aside — priced at <b>' + money(c.set_aside_value_usd) + '</b> if they were ranked</span>';
   $('mastMeta').innerHTML = 'Snapshot <b>' + esc(R.as_of) + '</b><br>' + esc(R.source) + '<br>Model <b>' + esc(R.model_version) + '</b>, fitted from <b>' + R.fit.peer_count + '</b> live peers';
 
   var totalTvl = R.rows.reduce(function (s, r) { return s + r.tvl_usd; }, 0);
@@ -76,7 +76,7 @@
   function verdict(r) {
     var effort = r.farm_hours <= 3 ? 'light' : r.farm_hours <= 4.5 ? 'moderate' : 'heavy';
     var word = r.launch_odds >= 0.55 ? 'Worth the hours' : r.launch_odds >= 0.35 ? 'Farm small' : 'Watch, farm cheap';
-    return '<b>' + word + '</b> — $' + r.farm_capital_usd + ' in, ≈' + r.farm_hours + ' h of work (' + effort + '), 6 steps';
+    return '<b>' + word + '</b> — $' + r.farm_capital_usd + ' in (recoverable), $' + r.farm_gas_usd + ' gas all-in, ≈' + r.farm_hours + ' h of work (' + effort + '), 6 steps';
   }
 
   function visible() {
@@ -156,7 +156,7 @@
       '<p class="sub">' + esc(r.category || 'Uncategorised') + ' · ' + esc(r.chains.join(', ') || 'no chain recorded') + ' · tracked since ' + (r.listed_at || 'an unrecorded date') + ' · records no token yet</p>' +
       '<div class="cols"><div>' +
       '<div class="big">' + money(r.implied_value_usd) + '</div>' +
-      '<p class="sub">implied launch value — range ' + money(r.value_low_usd) + ' to ' + money(r.value_high_usd) + ', the fitted peer spread for ' + esc(r.category || 'its category') + '</p>' +
+      '<p class="sub">implied launch value — range ' + money(r.value_low_usd) + ' to ' + money(r.value_high_usd) + ', the fitted peer spread for ' + esc(r.category || 'its category') + '. Ranked #' + r.rank + ' here; if every board value landed at its fitted high or low, this row would sit between #' + r.rank_range.best + ' and #' + r.rank_range.worst + '.</p>' +
       '<h3>How the value is built</h3>' +
       bar('TVL', r.tvl_usd, Math.max.apply(null, R.rows.map(function (x) { return x.tvl_usd; })), money(r.tvl_usd), false) +
       bar('Category multiple', r.model.category_multiple, 1.6, r.model.category_multiple.toFixed(2) + '× · ' + r.category_peers + (r.category_peers === 1 ? ' peer' : ' peers'), true) +
@@ -185,6 +185,7 @@
     '<h3>The held-out trial — every term had to earn its place</h3>' +
     '<p>Before any term was used, the ' + V.peers + ' live peers were split in two (' + V.split_a.train + ' / ' + V.split_a.test + '). Each term was fitted on one half and scored blind on the other — mean absolute log error of the predicted ratio — then the halves swapped. A term is kept only if it lowers the error in <b>both</b> halves. A category-only fit errs ' + V.global_only_error.a.toFixed(3) + ' / ' + V.global_only_error.b.toFixed(3) + '; the kept model errs ' + V.base_error.a.toFixed(3) + ' / ' + V.base_error.b.toFixed(3) + '. The trial runs inside the program on every run; these are its actual numbers, not a write-up.</p>' +
     '<table class="vtable"><thead><tr><th>Candidate term</th><th class="num">Split A: without → with</th><th class="num">Split B: without → with</th><th>Verdict</th></tr></thead><tbody>' + vrows + '</tbody></table>' +
+    '<p>Two sterner tests of the kept model. <b>Leave-one-out:</b> every peer is predicted from a fit that never saw it — error ' + V.loo.base.toFixed(3) + ', against ' + V.loo.global_only.toFixed(3) + ' for a single global multiple. <b>Walk-forward by age:</b> a fit on the older half of the peers prices the younger half at ' + V.walk_forward.older_to_younger.toFixed(3) + ', and the younger half’s fit prices the older at ' + V.walk_forward.younger_to_older.toFixed(3) + ' — the model is not leaning on one era of launches.</p>' +
     '<p>Growth, maturity and breadth are the terms a hand-built model would have kept — here they are dropped because the peers’ own record does not support them: each helps one half and hurts the other. Launch odds are a separate base rate — the share of same-band peers that already trade, adjusted toward the category’s share and eased down under one year old. Odds are never multiplied into value, and no protocol name is special-cased anywhere in the model.</p>' +
     '<p>Set aside, and never ranked: protocols whose token already trades (shown under Live tokens as the peer evidence), and pre-token products of a trading token — wrapped, staked and bridged products, exchange products and versioned pools — using the same exclusions the snapshot’s own watchlist rule states.</p>';
   $('foot').textContent = 'Peerfit ' + R.model_version + ' · data: ' + R.source + ' · implied values are this entry’s own model claims, not a prediction that any protocol will issue a token.';
