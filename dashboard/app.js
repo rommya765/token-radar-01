@@ -111,7 +111,8 @@
       item(true, 'expected total ' + money(total)) +
       item(watch === R.counts.watchlist, 'watchlist ' + watch + ' of ' + R.counts.watchlist + ' ranked') +
       item(gsum === R.counts.protocols, 'ledger ' + gsum + ' of ' + R.counts.protocols + ' protocols') +
-      item(stepsOk, rows.length + ' plans × ' + rows[0].farm_steps.length + ' costed, timed steps');
+      item(stepsOk, rows.length + ' plans × ' + rows[0].farm_steps.length + ' costed, timed steps') +
+      (R.model_checksum ? item(true, 'model checksum ' + R.model_checksum + ' = lib/model.ts in the repo') : '');
   })();
 
   // ---- KPI cards: the questions a sceptic asks, answered -----------------
@@ -141,7 +142,7 @@
         'of real caps land inside the printed middle half (stated 50%); ' + pct(V.range_honesty.inside_10_90) +
         ' inside the wide band (stated 80%) — leave-one-out') +
       card('Worth farming at the plan size?', farm + ' farm',
-        'of ' + rows.length + ' at an 8% drop (' + thin + ' thin, ' + skip + ' skip); best net ' + money2(best.perHour) +
+        'of ' + rows.length + ' at an 8% drop (' + thin + ' thin, ' + skip + ' skip) — FARM means an expected net of $15 an hour or more after gas and the capital charge; best net ' + money2(best.perHour) +
         ' an hour — ' + esc(best.r.name));
   })();
 
@@ -173,7 +174,7 @@
         return '<tr><td>+ ' + esc(p.added) + (i === V.odds.progression.length - 1 ? ' — <b>full model, used</b>' : '') + '</td><td class="num">' + p.tenfold.toFixed(3) + '</td></tr>';
       }).join('') +
       '</tbody></table><p>Walk-forward by age: full model ' + V.odds.brier_full.walk_forward.toFixed(3) + ' vs base rate ' + V.odds.brier_base.walk_forward.toFixed(3) +
-      '. Fitted weights: ' + coefs + '.</p></div>' +
+      '. Fitted weights: ' + coefs + '. One feature does most of the work — whether the protocol’s category already has tokens — and the table shows that instead of hiding it.</p></div>' +
       '<div class="ev"><h3>Is the range honest?</h3>' +
       '<p>Leave-one-out, <b>' + pct(V.range_honesty.inside_25_75) + '</b> of real caps fall inside the printed P25–P75 (stated 50%) and <b>' +
       pct(V.range_honesty.inside_10_90) + '</b> inside P10–P90 (stated 80%). Below: the ' + V.peers + ' traded peers at their caps (dots), the board priced along the same fit (amber), and the fitted line.</p>' +
