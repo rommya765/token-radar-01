@@ -67,7 +67,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'peerfit-5';
+export const MODEL_VERSION = 'peerfit-6';
 
 /** The fitted constants: shrinkage strength and the candidate terms' shapes. */
 export const FIT = {
@@ -303,6 +303,8 @@ export interface Validation {
   range_honesty: { inside_25_75: number; inside_10_90: number };
   /** The odds model graded out of sample by Brier score. */
   odds: OddsValidation;
+  /** Bootstrap standard errors of the headline fit (seeded, 200 refits). */
+  bootstrap: { refits: number; slope_se: number; multiple_se: number };
 }
 
 /** Run the trial on the snapshot's peers and return the verdicts and errors. */
@@ -396,9 +398,42 @@ export function validateTerms(snapshot: Snapshot): { validation: Validation; kep
       },
       range_honesty: { inside_25_75: round4(looBase.inMid), inside_10_90: round4(looBase.inWide) },
       odds: validateOdds(snapshot),
+      bootstrap: bootstrapFit(peers),
     },
     kept,
   };
+}
+
+/** Seeded PRNG (mulberry32): the same stream on every run, so refits repeat. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Bootstrap the peer fit: resample the peers 200 times, refit, spread the answers. */
+function bootstrapFit(peers: Peer[]): { refits: number; slope_se: number; multiple_se: number } {
+  const rand = mulberry32(20261114);
+  const refits = 200;
+  const slopes: number[] = [];
+  const multiples: number[] = [];
+  for (let b = 0; b < refits; b++) {
+    const sample: Peer[] = [];
+    for (let i = 0; i < peers.length; i++) sample.push(peers[Math.floor(rand() * peers.length)]!);
+    const fit = fitFromPeers(sample);
+    slopes.push(fit.slope);
+    multiples.push(fit.global.median);
+  }
+  const sd = (xs: number[]): number => {
+    const m = mean(xs);
+    return Math.sqrt(mean(xs.map((x) => (x - m) ** 2)));
+  };
+  return { refits, slope_se: round4(sd(slopes)), multiple_se: round4(sd(multiples)) };
 }
 
 /** TVL bands, kept for the dashboard's wording about size. */
@@ -516,6 +551,8 @@ export interface OddsValidation {
   brier_size_age: { tenfold: number; walk_forward: number };
   brier_full: { tenfold: number; walk_forward: number };
   coefficients: Array<{ feature: string; weight: number }>;
+  /** Ten-fold Brier as features are added one at a time, in order. */
+  progression: Array<{ added: string; tenfold: number }>;
 }
 
 /** Grade three nested odds models out of sample; the numbers ship in the data. */
@@ -556,6 +593,10 @@ export function validateOdds(snapshot: Snapshot): OddsValidation {
   const sizeAge = [0, 1];
   const full = [0, 1, 2, 3, 4];
   const fullFit = fitLogistic(rows, full);
+  const progression = ODDS_FEATURES.map((name, i) => ({
+    added: name,
+    tenfold: round4(tenfold(full.slice(0, i + 1))),
+  }));
   return {
     protocols: rows.length,
     base_rate: round4(baseRate),
@@ -563,6 +604,7 @@ export function validateOdds(snapshot: Snapshot): OddsValidation {
     brier_size_age: { tenfold: round4(tenfold(sizeAge)), walk_forward: round4(walkForward(sizeAge)) },
     brier_full: { tenfold: round4(tenfold(full)), walk_forward: round4(walkForward(full)) },
     coefficients: ODDS_FEATURES.map((name, i) => ({ feature: name, weight: round4(fullFit.weights[i]!) })),
+    progression,
   };
 }
 
