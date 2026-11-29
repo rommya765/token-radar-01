@@ -93,6 +93,8 @@ ol.steps li{margin:0 0 9px;color:#cdd7ec}
 .kept{color:var(--green);font-weight:600}.dropped{color:var(--rose)}
 .oddsbar{display:inline-block;width:52px;height:7px;background:#0c1322;border:1px solid var(--line);border-radius:99px;overflow:hidden;vertical-align:middle;margin-right:7px}
 .oddsbar i{display:block;height:100%;background:var(--cyan)}
+.xbtn{background:var(--panel);color:var(--muted);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:13.5px;cursor:pointer}
+.xbtn:hover{color:var(--ink);border-color:var(--amber)}
 .dropctl{color:var(--muted);font-size:13.5px;display:flex;align-items:center;gap:7px}
 .dropctl input{accent-color:var(--amber);padding:0}
 .shown{color:var(--faint);font-size:13px}

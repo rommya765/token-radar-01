@@ -42,16 +42,17 @@
   }
   function $(id) { return document.getElementById(id); }
 
-  var state = { lane: 'all', q: '', cat: '', chain: '', sort: 'rank', minTvl: 0, drop: 8 };
+  var state = { lane: 'all', q: '', cat: '', chain: '', sort: 'rank', minTvl: 0, drop: 8, horizon: 8 };
 
   /* The farm economics, at the plan size each row already carries: the
-     farmer's counted share of the protocol, an airdrop of `drop`% of the
-     launch value to depositors, the odds the drop happens at all, minus the
-     plan's gas and a 2%-a-year charge on the capital while it is locked. */
+     farmer's counted share of the protocol, scaled by the scenario horizon
+     against the plan's own weeks (counted dollar-days), an airdrop of
+     `drop`% of the launch value to depositors, the odds the drop happens at
+     all, minus the plan's gas and a 2%-a-year charge on the capital. */
   function econ(r) {
     var share = r.farm_capital_usd / (r.tvl_usd + r.farm_capital_usd);
-    var drop = (state.drop / 100) * r.value_if_launches_usd * share * r.launch_odds;
-    var charge = r.farm_capital_usd * 0.02 * (r.farm_weeks / 52);
+    var drop = (state.drop / 100) * r.value_if_launches_usd * share * (state.horizon / r.farm_weeks) * r.launch_odds;
+    var charge = r.farm_capital_usd * 0.02 * (state.horizon / 52);
     var costs = r.farm_gas_usd + charge;
     var net = drop - costs;
     return { drop: drop, costs: costs, net: net, perHour: net / r.farm_hours };
@@ -115,15 +116,15 @@
 
   // ---- KPI cards: the questions a sceptic asks, answered -----------------
   (function kpis() {
-    var savedDrop = state.drop;
-    state.drop = 8;
+    var savedDrop = state.drop, savedHorizon = state.horizon;
+    state.drop = 8; state.horizon = 8;
     var farm = 0, thin = 0, skip = 0, best = null;
     rows.forEach(function (r) {
       var e = econ(r), w = verdictWord(e);
       if (w === 'FARM') farm++; else if (w === 'THIN') thin++; else skip++;
       if (best === null || e.perHour > best.perHour) best = { r: r, perHour: e.perHour };
     });
-    state.drop = savedDrop;
+    state.drop = savedDrop; state.horizon = savedHorizon;
     var card = function (q, v, sub) {
       return '<div class="kpi"><div class="v">' + v + '</div><div class="k"><b>' + q + '</b> ' + sub + '</div></div>';
     };
@@ -162,14 +163,17 @@
       '<p>Each candidate term was fitted on one half of the ' + V.peers + ' traded peers and scored blind on the other, then the halves swapped (mean |log error|). A term is kept only if it wins <b>both</b> halves.</p>' +
       '<table><thead><tr><th>Term</th><th class="num">Split A</th><th class="num">Split B</th><th>Verdict</th></tr></thead><tbody>' + trows + '</tbody></table>' +
       '<p>Kept model, sterner tests: leave-one-out typical miss <b>×' + V.typical_miss.loo.toFixed(2) + '</b> (flat ×' + V.typical_miss.flat_loo.toFixed(2) +
-      '); walk-forward by age <b>×' + V.typical_miss.walk_forward.toFixed(2) + '</b>.</p></div>' +
+      '); walk-forward by age <b>×' + V.typical_miss.walk_forward.toFixed(2) + '</b>. Fitted size slope ' + R.fit.tvl_slope.toFixed(2) + ' ± ' + V.bootstrap.slope_se.toFixed(2) +
+      ' and global multiple ' + R.fit.global_multiple.toFixed(2) + '× ± ' + V.bootstrap.multiple_se.toFixed(2) + ' (bootstrap s.e., ' + V.bootstrap.refits + ' refits).</p></div>' +
       '<div class="ev"><h3>Odds, graded by Brier</h3>' +
-      '<p>Will a protocol like this one record a token at all? A logistic model over size, age, growth, chains and its category’s token share, graded out of sample — lower is better.</p>' +
-      '<table><thead><tr><th>Model</th><th class="num">Ten folds</th><th class="num">Walk-fwd</th></tr></thead><tbody>' +
-      orow('base rate (' + pct(V.odds.base_rate, 0) + ' have a token)', V.odds.brier_base) +
-      orow('size + age only', V.odds.brier_size_age) +
-      orow('<b>full model — used</b>', V.odds.brier_full) +
-      '</tbody></table><p>Fitted weights: ' + coefs + '.</p></div>' +
+      '<p>Will a protocol like this one record a token at all? Features added one at a time to a logistic model, each graded out of sample by ten-fold Brier — lower is better.</p>' +
+      '<table><thead><tr><th>Odds model</th><th class="num">Ten folds</th></tr></thead><tbody>' +
+      '<tr><td>base rate (' + pct(V.odds.base_rate, 0) + ' have a token)</td><td class="num">' + V.odds.brier_base.tenfold.toFixed(3) + '</td></tr>' +
+      V.odds.progression.map(function (p, i) {
+        return '<tr><td>+ ' + esc(p.added) + (i === V.odds.progression.length - 1 ? ' — <b>full model, used</b>' : '') + '</td><td class="num">' + p.tenfold.toFixed(3) + '</td></tr>';
+      }).join('') +
+      '</tbody></table><p>Walk-forward by age: full model ' + V.odds.brier_full.walk_forward.toFixed(3) + ' vs base rate ' + V.odds.brier_base.walk_forward.toFixed(3) +
+      '. Fitted weights: ' + coefs + '.</p></div>' +
       '<div class="ev"><h3>Is the range honest?</h3>' +
       '<p>Leave-one-out, <b>' + pct(V.range_honesty.inside_25_75) + '</b> of real caps fall inside the printed P25–P75 (stated 50%) and <b>' +
       pct(V.range_honesty.inside_10_90) + '</b> inside P10–P90 (stated 80%). Below: the ' + V.peers + ' traded peers at their caps (dots), the board priced along the same fit (amber), and the fitted line.</p>' +
@@ -228,6 +232,30 @@
     state.drop = Number($('drop').value);
     $('dropVal').textContent = state.drop + '%';
     render();
+  });
+  $('horizon').addEventListener('input', function () {
+    state.horizon = Number($('horizon').value);
+    $('horizonVal').textContent = state.horizon + ' wk';
+    render();
+  });
+  function download(name, text, type) {
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: type }));
+    a.download = name;
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 500);
+  }
+  $('csvBtn').addEventListener('click', function () {
+    var head = 'rank,slug,name,category,tvl_usd,change_7d,age_days,launch_odds,value_if_launches_usd,expected_value_usd,value_low_usd,value_high_usd,watchlist';
+    var lines = rows.map(function (r) {
+      return [r.rank, r.slug, '"' + r.name.replace(/"/g, '""') + '"', '"' + (r.category || '') + '"', r.tvl_usd,
+        r.change_7d == null ? '' : r.change_7d, r.age_days == null ? '' : r.age_days, r.launch_odds,
+        r.value_if_launches_usd, r.implied_value_usd, r.value_low_usd, r.value_high_usd, r.watchlist].join(',');
+    });
+    download('peerfit-board.csv', head + '\n' + lines.join('\n') + '\n', 'text/csv');
+  });
+  $('jsonBtn').addEventListener('click', function () {
+    download('peerfit-board.json', JSON.stringify(rows, null, 1), 'application/json');
   });
 
   function visible() {
@@ -336,10 +364,10 @@
       '<p class="sub">Range if it launches: ' + money(r.value_low_usd) + ' to ' + money(r.value_high_usd) +
       ' — the fitted peer spread (P25–P75) for ' + esc(r.category || 'its category') + ', a range whose honesty is graded on the cover.</p>' +
       '<h3>Farm economics at the plan size</h3>' +
-      '<p class="sub">Deposit ' + money(r.farm_capital_usd) + ' (0.025% of TVL, clamped $1K–$20K) for ' + r.farm_weeks + ' weeks. Counted share of the protocol ≈ ' +
-      (100 * r.farm_capital_usd / (r.tvl_usd + r.farm_capital_usd)).toFixed(3) + '%. At an airdrop of ' + state.drop + '% of the launch value to depositors, the expected drop is ' +
+      '<p class="sub">Deposit ' + money(r.farm_capital_usd) + ' (0.025% of TVL, clamped $1K–$20K); the plan as written runs ' + r.farm_weeks + ' weeks. Counted share of the protocol ≈ ' +
+      (100 * r.farm_capital_usd / (r.tvl_usd + r.farm_capital_usd)).toFixed(3) + '%. At the cover’s scenario — an airdrop of ' + state.drop + '% of the launch value to depositors over a ' + state.horizon + '-week horizon — the expected drop is ' +
       money2(e.drop) + '; costs are ' + money2(r.farm_gas_usd) + ' of gas plus ' + money2(e.costs - r.farm_gas_usd) + ' of capital charge (2% a year). ' +
-      'Net <b>' + money2(e.net) + '</b>, ' + money2(e.perHour) + ' an hour over ≈' + r.farm_hours + ' h of work — verdict <b>' + w + '</b>. Move the airdrop slider and every verdict on the board moves with it.</p>' +
+      'Net <b>' + money2(e.net) + '</b>, ' + money2(e.perHour) + ' an hour over ≈' + r.farm_hours + ' h of work — verdict <b>' + w + '</b>. Move the sliders and every verdict on the board moves with them.</p>' +
       '</div><div>' +
       '<h3 style="margin-top:0">The farm plan — ' + r.farm_steps.length + ' steps</h3>' +
       '<ol class="steps">' + r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>' +
