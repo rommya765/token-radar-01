@@ -67,7 +67,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'peerfit-6';
+export const MODEL_VERSION = 'peerfit-7';
 
 /** The fitted constants: shrinkage strength and the candidate terms' shapes. */
 export const FIT = {
@@ -781,6 +781,8 @@ export interface RadarData {
     exchange: number;
     other_products: number;
   };
+  /** SHA-256 (first 12 hex) of lib/model.ts as shipped; filled in by main.ts. */
+  model_checksum: string;
   market_growth_median: number | null;
   /** Log-log scatter: the traded peers at their caps, and the fitted line. */
   scatter: { peers: Array<[number, number]>; line: Array<[number, number]> };
@@ -895,6 +897,7 @@ export function buildBoard(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     source: snapshot.source,
     floor_usd: snapshot.floor_usd,
     model_version: MODEL_VERSION,
+    model_checksum: '',
     fit: {
       global_multiple: round4(fit.global.median),
       global_low: round4(fit.global.low),
