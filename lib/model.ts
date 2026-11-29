@@ -63,7 +63,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'peerfit-2';
+export const MODEL_VERSION = 'peerfit-3';
 
 /** The fitted constants: shrinkage strength and the candidate terms' shapes. */
 export const FIT = {
@@ -283,6 +283,10 @@ export interface Validation {
   global_only_error: { a: number; b: number };
   base_error: { a: number; b: number };
   terms: TermVerdict[];
+  /** Leave-one-out: every peer predicted from a fit that never saw it. */
+  loo: { base: number; global_only: number };
+  /** Walk-forward by age: fit on the older half, score the younger, and back. */
+  walk_forward: { older_to_younger: number; younger_to_older: number };
 }
 
 /** Run the trial on the snapshot's peers and return the verdicts and errors. */
@@ -328,6 +332,20 @@ export function validateTerms(snapshot: Snapshot): { validation: Validation; kep
       split_b_with: round4(withErr[1]!),
     };
   });
+  // Leave-one-out: refit without each peer in turn and predict it blind.
+  const looErr = (terms: Set<TermName>): number => {
+    let sum = 0;
+    for (let i = 0; i < peers.length; i++) {
+      const train = peers.filter((_, j) => j !== i);
+      const fit = fitFromPeers(train);
+      sum += Math.abs(predictLog(peers[i]!, fit, terms) - peers[i]!.logRatio);
+    }
+    return sum / peers.length;
+  };
+  // Walk-forward by age: the older half's fit must price the younger half.
+  const byAge = [...peers].sort((a, b) => (b.age ?? -1) - (a.age ?? -1) || (a.p.slug < b.p.slug ? -1 : 1));
+  const older = byAge.slice(0, Math.ceil(byAge.length / 2));
+  const younger = byAge.slice(Math.ceil(byAge.length / 2));
   return {
     validation: {
       peers: peers.length,
@@ -336,6 +354,8 @@ export function validateTerms(snapshot: Snapshot): { validation: Validation; kep
       global_only_error: { a: round4(globalErr[0]!), b: round4(globalErr[1]!) },
       base_error: { a: round4(baseErr[0]!), b: round4(baseErr[1]!) },
       terms,
+      loo: { base: round4(looErr(base)), global_only: round4(looErr(globalOnly)) },
+      walk_forward: { older_to_younger: round4(err(older, younger, base)), younger_to_older: round4(err(younger, older, base)) },
     },
     kept,
   };
@@ -487,10 +507,14 @@ export interface BoardRow {
   farm_steps: string[];
   farm_capital_usd: number;
   farm_hours: number;
+  /** All-in gas for the whole plan, dollars: the plan's true cash cost. */
+  farm_gas_usd: number;
+  /** Where this row could sit if every value landed at its fitted low or high. */
+  rank_range: { best: number; worst: number };
 }
 
 /** Six farm steps for one protocol: action, cost and time in every string. */
-export function farmSteps(p: SnapshotProtocol, age: number | null): { steps: string[]; capital: number; hours: number } {
+export function farmSteps(p: SnapshotProtocol, age: number | null): { steps: string[]; capital: number; hours: number; gasUsd: number } {
   const chain = p.chains.length > 0 ? p.chains[0]! : 'its main chain';
   const gas = gasFor(chain);
   const capital = capitalFor(p.tvl_usd);
@@ -506,7 +530,8 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): { steps: str
     `Check the protocol's own points or rewards page once a week from the link on its official site, and claim nothing from any other link: a fake claim page costs the whole wallet. Cost: nothing to check, and never pay to claim. Time: 5 minutes a week.`,
     `After ${hold} days, unwind in one session: withdraw the position, swap back to USDC on ${chain}, and log the wallet, dates and transaction hashes in a farm log you keep. Cost: about $${gas * 2} of gas to exit. Time: 20 minutes, once.`,
   ];
-  return { steps, capital, hours };
+  // All-in gas: funding 1, the core action 1, one action a week, exit 2.
+  return { steps, capital, hours, gasUsd: gas * (weeks + 4) };
 }
 
 export interface RadarRow extends BoardRow {}
@@ -529,7 +554,7 @@ export interface RadarData {
   model_version: string;
   fit: { global_multiple: number; global_low: number; global_high: number; peer_count: number; tvl_slope: number };
   validation: Validation;
-  counts: { protocols: number; ranked: number; watchlist: number; live: number; set_aside: number };
+  counts: { protocols: number; ranked: number; watchlist: number; live: number; set_aside: number; set_aside_value_usd: number };
   rows: RadarRow[];
   live: LiveRow[];
 }
@@ -541,13 +566,29 @@ export function buildBoard(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const odds = fitOdds(snapshot);
   const watch = new Set(snapshot.watchlist);
   const candidates = snapshot.protocols.filter((p) => !hasToken(p) && setAsideReason(p) === null);
-  const setAside = snapshot.protocols.filter((p) => !hasToken(p) && setAsideReason(p) !== null).length;
+  const setAsideList = snapshot.protocols.filter((p) => !hasToken(p) && setAsideReason(p) !== null);
+  const setAside = setAsideList.length;
+  // Even the set-asides are priced: what the same fit would say if they were
+  // ranked, summed — accounted for, not waved away.
+  const setAsideValue = setAsideList.reduce((s, p) => s + impliedValue(p, snapshot.as_of, fit, kept).implied, 0);
   const scored = candidates.map((p) => {
     const v = impliedValue(p, snapshot.as_of, fit, kept);
     const farm = farmSteps(p, v.age);
     return { p, v, farm, odds: launchOdds(p, v.age, odds) };
   });
   scored.sort((a, b) => b.v.implied - a.v.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
+  // Rank range for each row: where it lands if every value came in at its
+  // fitted low (worst) or its fitted high (best), its own value held at mid.
+  const rankRange = scored.map((s) => {
+    let best = 1;
+    let worst = 1;
+    for (const o of scored) {
+      if (o === s) continue;
+      if (o.v.low > s.v.implied) best += 1;
+      if (o.v.high > s.v.implied) worst += 1;
+    }
+    return { best, worst };
+  });
   const board: BoardRow[] = scored.map((s, i) => ({
     rank: i + 1,
     slug: s.p.slug,
@@ -576,6 +617,8 @@ export function buildBoard(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     farm_steps: s.farm.steps,
     farm_capital_usd: s.farm.capital,
     farm_hours: s.farm.hours,
+    farm_gas_usd: s.farm.gasUsd,
+    rank_range: rankRange[i]!,
   }));
   const live: LiveRow[] = snapshot.protocols
     .filter(hasToken)
@@ -610,6 +653,7 @@ export function buildBoard(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       watchlist: snapshot.watchlist.length,
       live: snapshot.protocols.filter(hasToken).length,
       set_aside: setAside,
+      set_aside_value_usd: setAsideValue,
     },
     rows: board,
     live,
