@@ -15,14 +15,20 @@
     </div>
     <div class="mast-meta" id="mastMeta"></div>
   </div>
+  <div class="acct" id="acct"></div>
   <div class="integrity" id="integrity"></div>
 </header>
 
 <section class="kpis" id="kpis"></section>
 
+<section class="evidence" id="evidence"></section>
+
 <nav class="controls" aria-label="Board controls">
   <div class="seg" role="group" aria-label="Lane">
     <button data-lane="all" class="on">All ranked</button>
+    <button data-lane="farm">Farm</button>
+    <button data-lane="thin">Thin</button>
+    <button data-lane="skip">Skip</button>
     <button data-lane="watchlist">Watchlist</button>
     <button data-lane="early">Early finds</button>
     <button data-lane="live">Live tokens</button>
@@ -31,12 +37,13 @@
   <select id="cat" aria-label="Category"><option value="">All categories</option></select>
   <select id="chain" aria-label="Chain"><option value="">All chains</option></select>
   <select id="sort" aria-label="Sort">
-    <option value="rank">Sort: implied value</option>
+    <option value="rank">Sort: expected value</option>
+    <option value="launch">Sort: value if launches</option>
     <option value="tvl">Sort: TVL</option>
     <option value="growth">Sort: 7d growth</option>
     <option value="odds">Sort: launch odds</option>
+    <option value="neth">Sort: net per hour</option>
     <option value="age">Sort: age</option>
-    <option value="range">Sort: value range width</option>
   </select>
   <select id="minTvl" aria-label="Minimum TVL">
     <option value="0">Any TVL</option>
@@ -44,15 +51,18 @@
     <option value="250000000">TVL ≥ $250M</option>
     <option value="1000000000">TVL ≥ $1B</option>
   </select>
+  <label class="dropctl">Airdrop to depositors <input id="drop" type="range" min="2" max="20" step="1" value="8"> <b id="dropVal">8%</b></label>
+  <span class="shown" id="shown"></span>
 </nav>
 
 <main>
   <section id="boardWrap">
     <table id="board">
       <thead><tr>
-        <th class="num">#</th><th>Protocol</th><th>Category</th><th class="num">TVL</th>
-        <th class="num">7d</th><th class="num">Implied value</th><th class="num">Range</th>
-        <th class="num">Odds</th><th class="num">Age</th><th>Farm verdict</th>
+        <th class="num">#</th><th>Protocol</th><th class="num">TVL</th>
+        <th class="num">7d</th><th class="num">Age</th><th class="num">Odds</th>
+        <th class="num">If it launches</th><th class="num">Expected</th><th class="num">Range if launches</th>
+        <th>Verdict, net of costs</th><th class="num">Net / hour</th>
       </tr></thead>
       <tbody id="rows"></tbody>
     </table>
@@ -71,7 +81,7 @@
   </section>
 
   <section class="model" id="model">
-    <h2>How a value is fitted — and what the held-out trial kept</h2>
+    <h2>How the numbers are built — method and terms</h2>
     <div id="modelBody"></div>
   </section>
 </main>
