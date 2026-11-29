@@ -10,6 +10,7 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
 
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,6 +40,13 @@ const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
 const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
 const { board, radar } = buildBoard(snapshot);
+// Tie the dashboard to the exact model source it shipped with: the first 12
+// hex of the SHA-256 of lib/model.ts in this repository, printed on the page.
+try {
+  radar.model_checksum = createHash('sha256').update(readFileSync(join(here, 'lib/model.ts'))).digest('hex').slice(0, 12);
+} catch {
+  radar.model_checksum = '';
+}
 const issue = boardIssue(board, snapshot);
 if (issue !== null) {
   process.stderr.write(`peerfit radar: the model wrote a board the gate refuses: ${issue}\n`);
